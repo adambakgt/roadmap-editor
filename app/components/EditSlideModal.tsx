@@ -55,6 +55,8 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const previewCacheRef = useRef<Map<string, PreviewData>>(new Map());
+
   const slideIndex = SLIDE_OPTIONS.findIndex((s) => s.asIs === currentAsIs && s.toBe === currentToBe);
   const canGoPrev = slideIndex > 0;
   const canGoNext = slideIndex >= 0 && slideIndex < SLIDE_OPTIONS.length - 1;
@@ -98,6 +100,12 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
 
   useEffect(() => {
     if (!currentAreaName || currentAsIs < 1 || currentToBe > 5) return;
+    const key = `${currentAreaName}|${currentAsIs}|${currentToBe}`;
+    const cached = previewCacheRef.current.get(key);
+    if (cached) {
+      setPreviewData(cached);
+      return;
+    }
     const q = new URLSearchParams({
       area: currentAreaName,
       asIs: String(currentAsIs),
@@ -105,8 +113,32 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
     });
     fetch(`/api/preview?${q}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then(setPreviewData)
+      .then((data) => {
+        if (data) previewCacheRef.current.set(key, data);
+        setPreviewData(data);
+      })
       .catch(() => setPreviewData(null));
+  }, [currentAreaName, currentAsIs, currentToBe]);
+
+  // 같은 영역의 나머지 슬라이드 미리 가져오기 (화살표 클릭 시 즉시 표시)
+  useEffect(() => {
+    if (!currentAreaName) return;
+    for (const opt of SLIDE_OPTIONS) {
+      if (opt.asIs === currentAsIs && opt.toBe === currentToBe) continue;
+      const key = `${currentAreaName}|${opt.asIs}|${opt.toBe}`;
+      if (previewCacheRef.current.has(key)) continue;
+      const q = new URLSearchParams({
+        area: currentAreaName,
+        asIs: String(opt.asIs),
+        toBe: String(opt.toBe),
+      });
+      fetch(`/api/preview?${q}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data) previewCacheRef.current.set(key, data);
+        })
+        .catch(() => {});
+    }
   }, [currentAreaName, currentAsIs, currentToBe]);
 
   const slideHtml = useMemo(
