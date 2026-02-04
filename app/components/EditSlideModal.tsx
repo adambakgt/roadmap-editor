@@ -85,6 +85,11 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
     setCurrentToBe(toBe);
   }, [asIs, toBe]);
 
+  // 영역 변경 시 이전 슬라이드 비우기 (잘못된 내용 표시 방지)
+  useEffect(() => {
+    setPreviewData(null);
+  }, [currentAreaName]);
+
   useEffect(() => {
     setError(null);
     setLoading(true);
@@ -98,6 +103,7 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
       .finally(() => setLoading(false));
   }, [currentAreaName]);
 
+  // 현재 슬라이드 표시: 캐시 우선, 없으면 4개 병렬 요청 중 해당 슬라이드 도착 시 표시
   useEffect(() => {
     if (!currentAreaName || currentAsIs < 1 || currentToBe > 5) return;
     const key = `${currentAreaName}|${currentAsIs}|${currentToBe}`;
@@ -106,39 +112,38 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
       setPreviewData(cached);
       return;
     }
-    const q = new URLSearchParams({
-      area: currentAreaName,
-      asIs: String(currentAsIs),
-      toBe: String(currentToBe),
-    });
-    fetch(`/api/preview?${q}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) previewCacheRef.current.set(key, data);
-        setPreviewData(data);
-      })
-      .catch(() => setPreviewData(null));
-  }, [currentAreaName, currentAsIs, currentToBe]);
+    // 새 영역이면 4개 슬라이드 모두 병렬 요청 (화살표 클릭 시 즉시 표시용)
+    const needFetch = SLIDE_OPTIONS.map((opt) => ({
+      ...opt,
+      key: `${currentAreaName}|${opt.asIs}|${opt.toBe}`,
+    })).filter(({ key: k }) => !previewCacheRef.current.has(k));
 
-  // 같은 영역의 나머지 슬라이드 미리 가져오기 (화살표 클릭 시 즉시 표시)
-  useEffect(() => {
-    if (!currentAreaName) return;
-    for (const opt of SLIDE_OPTIONS) {
-      if (opt.asIs === currentAsIs && opt.toBe === currentToBe) continue;
-      const key = `${currentAreaName}|${opt.asIs}|${opt.toBe}`;
-      if (previewCacheRef.current.has(key)) continue;
+    if (needFetch.length === 0) {
+      setPreviewData(previewCacheRef.current.get(key) ?? null);
+      return;
+    }
+
+    const cancelledRef = { current: false };
+    needFetch.forEach(({ asIs, toBe, key: k }) => {
       const q = new URLSearchParams({
         area: currentAreaName,
-        asIs: String(opt.asIs),
-        toBe: String(opt.toBe),
+        asIs: String(asIs),
+        toBe: String(toBe),
       });
       fetch(`/api/preview?${q}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (data) previewCacheRef.current.set(key, data);
+          if (cancelledRef.current) return;
+          if (data) previewCacheRef.current.set(k, data);
+          if (asIs === currentAsIs && toBe === currentToBe) setPreviewData(data);
         })
-        .catch(() => {});
-    }
+        .catch(() => {
+          if (!cancelledRef.current && asIs === currentAsIs && toBe === currentToBe) setPreviewData(null);
+        });
+    });
+    return () => {
+      cancelledRef.current = true;
+    };
   }, [currentAreaName, currentAsIs, currentToBe]);
 
   const slideHtml = useMemo(
@@ -165,7 +170,7 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [slideHtml]);
+  }, [loading]);
 
   const fitScale = useMemo(() => {
     const { width, height } = previewContainerSize;
@@ -316,33 +321,6 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
     setShowCloseConfirmDialog(false);
     await handleSave();
   }, [handleSave]);
-
-  if (loading) {
-    return (
-      <div
-        style={{
-          position: "fixed",
-          inset: 0,
-          background: "rgba(0,0,0,0.5)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          zIndex: 1000,
-        }}
-      >
-        <div
-          style={{
-            background: "var(--card)",
-            padding: 24,
-            borderRadius: 12,
-            minWidth: 320,
-          }}
-        >
-          <p>단계 데이터 로딩 중...</p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -617,8 +595,23 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
           )}
 
           <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-        {/* 슬라이드 미리보기: aside 옆 영역 전체를 채우고, 슬라이드는 중앙에 표시 */}
-        {slideHtml && (
+        {/* 영역 로딩 중에는 로딩 문구만, 아니면 미리보기 영역을 항상 렌더해 레이아웃·크기 유지 */}
+        {loading ? (
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              background: "#e8e8e8",
+              color: "#666",
+              fontSize: 14,
+            }}
+          >
+            영역 데이터 로딩 중…
+          </div>
+        ) : (
           <div
             style={{
               flex: 1,
@@ -643,42 +636,46 @@ export function EditSlideModal({ areaName: initialAreaName, asIs, toBe, areas = 
                 justifyContent: "center",
               }}
             >
-              <div
-                style={{
-                  width: Math.round(PREVIEW_WIDTH_PX * fitScale),
-                  height: Math.round(PREVIEW_HEIGHT_PX * fitScale),
-                  flexShrink: 0,
-                  position: "relative",
-                  overflow: "hidden",
-                  boxShadow: "0 4px 20px rgba(0,0,0,0.15)",
-                  borderRadius: 4,
-                  background: "#fff",
-                }}
-              >
+              {previewData && slideHtml ? (
                 <div
                   style={{
-                    position: "absolute",
-                    left: 0,
-                    top: 0,
-                    width: PREVIEW_WIDTH_PX,
-                    height: PREVIEW_HEIGHT_PX,
-                    transform: `scale(${fitScale})`,
-                    transformOrigin: "0 0",
+                    width: Math.round(PREVIEW_WIDTH_PX * fitScale),
+                    height: Math.round(PREVIEW_HEIGHT_PX * fitScale),
+                    flexShrink: 0,
+                    position: "relative",
+                    overflow: "hidden",
+                    boxShadow: "0 4px 20px rgba(0,0,0,0.15)",
+                    borderRadius: 4,
+                    background: "#fff",
                   }}
                 >
-                  <iframe
-                    title="슬라이드 미리보기 (직접 편집 가능)"
-                    srcDoc={slideHtml}
+                  <div
                     style={{
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
                       width: PREVIEW_WIDTH_PX,
                       height: PREVIEW_HEIGHT_PX,
-                      border: "none",
-                      display: "block",
-                      pointerEvents: "auto",
+                      transform: `scale(${fitScale})`,
+                      transformOrigin: "0 0",
                     }}
-                  />
+                  >
+                    <iframe
+                      title="슬라이드 미리보기 (직접 편집 가능)"
+                      srcDoc={slideHtml}
+                      style={{
+                        width: PREVIEW_WIDTH_PX,
+                        height: PREVIEW_HEIGHT_PX,
+                        border: "none",
+                        display: "block",
+                        pointerEvents: "auto",
+                      }}
+                    />
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <span style={{ color: "#666", fontSize: 14 }}>슬라이드 로딩 중…</span>
+              )}
             </div>
           </div>
         )}
